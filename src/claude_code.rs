@@ -683,7 +683,7 @@ mod tests {
             "sk-ant-oat01-test",
             &ClaudeCodeHeaderOptions {
                 body: Some(&body),
-                version: crate::claude_version::CLAUDE_CODE_VERSION,
+                version: "2.1.280",
                 session_id: "ses_1",
                 client_request_id: Some("req-1"),
                 existing_betas: "prompt-caching-2024-07-31",

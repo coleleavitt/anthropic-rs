@@ -11,15 +11,16 @@ use std::cmp::Ordering;
 
 use chrono::{DateTime, Duration, Utc};
 
-/// Verified offline floor: the Claude Code version this crate's request
-/// behavior was aligned against.
+/// Offline floor: the version requests claim until the live npm version is
+/// read, and never below it.
 ///
-/// 2.1.280 is the first release that ships `claude-opus-5-5`; Anthropic gates
-/// that model on the declared version ("Claude Code 2.1.260 does not support
-/// this model; version 2.1.280 or newer is required"). A binary diff of
-/// 2.1.278 → 2.1.280 shows no header, beta-assembly, billing-segment or OAuth
-/// change, so only the version string moves.
-pub const CLAUDE_CODE_VERSION: &str = "2.1.280";
+/// Request behavior was aligned against 2.1.280 (the first release that
+/// ships `claude-opus-5-5`; a binary diff of 2.1.278 → 2.1.280 shows no
+/// header, beta-assembly, billing-segment or OAuth change). The floor is
+/// raised to 2.1.290 because Anthropic gates newer models on the declared
+/// version ("Claude Code 2.1.280 does not support this model; version 2.1.290
+/// or newer is required", 2026-11-18); the live version is 2.1.327 then.
+pub const CLAUDE_CODE_VERSION: &str = "2.1.290";
 
 /// npm registry document for the latest Claude Code release.
 pub const LATEST_VERSION_URL: &str = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest";
@@ -299,11 +300,11 @@ mod tests {
     }
 
     #[test]
-    fn floor_is_2_1_280_for_opus_5_5() {
-        assert_eq!(CLAUDE_CODE_VERSION, "2.1.280");
+    fn floor_is_2_1_290_for_the_model_gate() {
+        assert_eq!(CLAUDE_CODE_VERSION, "2.1.290");
         assert_eq!(
             claude_code_user_agent(CLAUDE_CODE_VERSION, &UserAgentDetails::default()),
-            "claude-cli/2.1.280 (external, cli)"
+            "claude-cli/2.1.290 (external, cli)"
         );
     }
 
