@@ -342,15 +342,21 @@ describe('login and import', () => {
 })
 
 describe('keepAliveOnce and 401 recovery', () => {
-  test('keeps an idle account with a near refresh expiry alive, once', async () => {
+  test('refreshes an idle account without an access token, once; a near deadline is no reason', async () => {
     seed([
-      oauthRow('idle', { refreshExpiresIn: 3 * DAY }),
+      oauthRow('idle', { access: '' }),
+      oauthRow('near-deadline', {
+        refreshExpiresIn: 3 * DAY,
+        access: 'sk-ant-oat01-neardeadlinenearde00',
+        refresh: 'sk-ant-ort01-neardeadlinenearde00',
+      }),
       oauthRow('busy', { expiresIn: 4 * HOUR, access: 'sk-ant-oat01-busybusybusybusybusybu00', refresh: 'sk-ant-ort01-busybusybusybusybusybu00' }),
     ])
     const a = auth()
     const report = await a.keepAliveOnce({ spacingMs: 0 })
     expect(report.lease).toBe('acquired')
-    expect(report.refreshed).toEqual([{ accountId: 'idle', reason: 'refresh_expiring' }])
+    expect(report.refreshed).toEqual([{ accountId: 'idle', reason: 'no_access_token' }])
+    expect(report.skipped).toContainEqual({ accountId: 'near-deadline', reason: 'not_due' })
     expect(report.skipped).toContainEqual({ accountId: 'busy', reason: 'session_live' })
     expect(presented).toEqual([OLD_REFRESH])
     expect(readStore().keepalive).toBeUndefined()

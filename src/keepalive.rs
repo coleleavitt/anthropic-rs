@@ -19,12 +19,10 @@
 //!   that finds the lease held does nothing. A pass that finds no account
 //!   due (read without the store lock) takes neither the lease nor the lock.
 //! - **Only accounts due.** An account is refreshed when it has no access
-//!   token, or its refresh token's deadline is within a threshold (default
-//!   7 days), or (when known) its last successful refresh is older than a
-//!   maximum age (default 14 days); neither of the last two moves the
-//!   deadline. It is never touched while it is in use:
-//!   a live access token, a refresh claim in flight, a recent request, or a
-//!   recent refresh all skip it.
+//!   token. A refresh near the refresh token's deadline, or after some days
+//!   without one, would not move the deadline, so neither is a reason. It is
+//!   never touched while it is in use: a live access token, a refresh claim
+//!   in flight, a recent request, or a recent refresh all skip it.
 //! - **One spend per account per pass**, through the ordinary claimed
 //!   [`crate::OAuthClient::refresh_shared`] path, so the keep-alive is just
 //!   another well-behaved peer.
@@ -43,12 +41,6 @@ use crate::store::AccountStore;
 
 /// Default keep-alive lease TTL.
 pub const KEEPALIVE_LEASE_TTL_SECS: i64 = 15 * 60;
-
-/// Default: refresh when the refresh token expires within this many days.
-pub const KEEPALIVE_REFRESH_EXPIRY_THRESHOLD_DAYS: i64 = 7;
-
-/// Default: refresh when the last known successful refresh is this old.
-pub const KEEPALIVE_MAX_REFRESH_AGE_DAYS: i64 = 14;
 
 /// The store-level keep-alive lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,11 +110,6 @@ impl AccountStore {
 /// Tunables for a keep-alive pass.
 #[derive(Debug, Clone)]
 pub struct KeepAliveOptions {
-    /// Refresh when the refresh token expires within this window.
-    pub refresh_expiry_threshold: Duration,
-    /// Refresh when the last known successful refresh is older than this.
-    /// `None` disables the rule.
-    pub max_refresh_age: Option<Duration>,
     /// An account used within this window is in use and skipped.
     pub recent_use_window: Duration,
     /// An account refreshed within this window is skipped.
@@ -140,8 +127,6 @@ pub struct KeepAliveOptions {
 impl Default for KeepAliveOptions {
     fn default() -> Self {
         Self {
-            refresh_expiry_threshold: Duration::days(KEEPALIVE_REFRESH_EXPIRY_THRESHOLD_DAYS),
-            max_refresh_age: Some(Duration::days(KEEPALIVE_MAX_REFRESH_AGE_DAYS)),
             recent_use_window: Duration::minutes(30),
             recent_refresh_window: Duration::hours(1),
             lease_ttl: Duration::seconds(KEEPALIVE_LEASE_TTL_SECS),
@@ -157,12 +142,6 @@ impl Default for KeepAliveOptions {
 pub enum KeepAliveReason {
     /// The row has no access token at all.
     NoAccessToken,
-    /// The refresh token's deadline is within the threshold. The refresh
-    /// renews the access token only: the deadline stays, and the login needs
-    /// a re-login before it.
-    RefreshExpiring,
-    /// The last successful refresh is older than the maximum age.
-    Stale,
 }
 
 /// Why an account was left alone.
@@ -184,7 +163,8 @@ pub enum KeepAliveSkip {
     SessionLive,
     /// Refreshed within the recent-refresh window.
     RecentlyRefreshed,
-    /// Nothing is close to expiring.
+    /// It has an access token; a refresh would not move the login's
+    /// deadline.
     NotDue,
     /// The pass ran out of lease time before reaching it.
     Deferred,
@@ -235,17 +215,6 @@ pub fn keepalive_verdict(
     }
     if !tokens.is_expired(now) {
         return Err(KeepAliveSkip::SessionLive);
-    }
-    if tokens
-        .refresh_expires_at
-        .is_some_and(|expires| expires - now < options.refresh_expiry_threshold)
-    {
-        return Ok(KeepAliveReason::RefreshExpiring);
-    }
-    if let (Some(max_age), Some(refreshed)) = (options.max_refresh_age, account.last_refreshed_at)
-        && now - refreshed > max_age
-    {
-        return Ok(KeepAliveReason::Stale);
     }
     Err(KeepAliveSkip::NotDue)
 }
@@ -521,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn only_idle_accounts_near_expiry_or_without_access_are_due() {
+    fn only_idle_accounts_without_an_access_token_are_due() {
         let options = KeepAliveOptions::default();
         let now = at(0);
         let expiring = row("expiring", -10, Some(3 * DAY));
@@ -562,13 +531,12 @@ mod tests {
         };
         assert_eq!(
             keepalive_due(&store, now, &options),
-            vec![
-                ("expiring".to_owned(), KeepAliveReason::RefreshExpiring),
-                ("no-access".to_owned(), KeepAliveReason::NoAccessToken),
-                ("stale".to_owned(), KeepAliveReason::Stale),
-            ]
+            vec![("no-access".to_owned(), KeepAliveReason::NoAccessToken)]
         );
         let verdict = |id: &str| keepalive_verdict(store.get(id).unwrap(), now, &options);
+        // A refresh would not move either login's deadline.
+        assert_eq!(verdict("expiring"), Err(KeepAliveSkip::NotDue));
+        assert_eq!(verdict("stale"), Err(KeepAliveSkip::NotDue));
         assert_eq!(verdict("far"), Err(KeepAliveSkip::NotDue));
         assert_eq!(verdict("live"), Err(KeepAliveSkip::SessionLive));
         assert_eq!(verdict("used"), Err(KeepAliveSkip::InUse));
@@ -708,15 +676,20 @@ mod tests {
             )
         }
 
-        fn seed(path: &std::path::Path) {
-            let mut no_access = real_row("no-access", Duration::hours(-1), Duration::days(20));
-            if let Credential::Oauth(t) = &mut no_access.credential {
+        fn no_access_row(id: &str) -> Account {
+            let mut account = real_row(id, Duration::hours(-1), Duration::days(20));
+            if let Credential::Oauth(t) = &mut account.credential {
                 t.access = AccessToken::new("");
             }
+            account
+        }
+
+        fn seed(path: &std::path::Path) {
             let store = AccountStore {
                 accounts: vec![
-                    real_row("expiring", Duration::hours(-1), Duration::days(3)),
-                    no_access,
+                    real_row("near-deadline", Duration::hours(-1), Duration::days(3)),
+                    no_access_row("no-access"),
+                    no_access_row("no-access-2"),
                     real_row("in-use", Duration::hours(4), Duration::days(2)),
                     real_row("healthy", Duration::hours(-1), Duration::days(25)),
                 ],
@@ -751,11 +724,16 @@ mod tests {
             assert_eq!(
                 report.refreshed,
                 vec![
-                    ("expiring".to_owned(), KeepAliveReason::RefreshExpiring),
                     ("no-access".to_owned(), KeepAliveReason::NoAccessToken),
+                    ("no-access-2".to_owned(), KeepAliveReason::NoAccessToken),
                 ]
             );
             assert!(report.failed.is_empty());
+            assert!(
+                report
+                    .skipped
+                    .contains(&("near-deadline".to_owned(), KeepAliveSkip::NotDue))
+            );
             assert!(
                 report
                     .skipped
@@ -769,13 +747,20 @@ mod tests {
             assert_eq!(
                 *seen.lock().unwrap(),
                 vec![
-                    "sk-ant-ort01-expiring-aaaaaaaaaaaaaaaaaaaa".to_owned(),
                     "sk-ant-ort01-no-access-aaaaaaaaaaaaaaaaaaaa".to_owned(),
+                    "sk-ant-ort01-no-access-2-aaaaaaaaaaaaaaaaaaaa".to_owned(),
                 ]
             );
             let store = AccountStore::load(&path).unwrap();
             assert!(store.keepalive.is_none(), "the lease is released");
-            assert!(store.get("expiring").unwrap().last_refreshed_at.is_some());
+            assert!(store.get("no-access").unwrap().last_refreshed_at.is_some());
+            assert!(
+                store
+                    .get("near-deadline")
+                    .unwrap()
+                    .last_refreshed_at
+                    .is_none()
+            );
             // A second pass right after finds nothing due.
             let again = client(&url)
                 .keep_alive_once(&path, Utc::now(), &fast())
@@ -842,7 +827,7 @@ mod tests {
             });
             let path = store_path("failed");
             AccountStore {
-                accounts: vec![real_row("expiring", Duration::hours(-1), Duration::days(3))],
+                accounts: vec![no_access_row("no-access")],
                 ..AccountStore::default()
             }
             .save(&path)
@@ -858,7 +843,7 @@ mod tests {
                 crate::refresh::RefreshFailure::Error
             );
             let row = AccountStore::load(&path).unwrap();
-            let row = row.get("expiring").unwrap();
+            let row = row.get("no-access").unwrap();
             assert!(!row.refresh_token_is_dead());
             assert!(
                 row.current_error()
@@ -883,13 +868,10 @@ mod tests {
                 }
                 account
             };
-            // Both rows are due (refresh token expiring); only `linked` is
-            // Claude Code's account.
+            // Both rows are due (no access token); only `linked` is Claude
+            // Code's account.
             AccountStore {
-                accounts: vec![
-                    identify(real_row("linked", Duration::hours(-1), Duration::days(3))),
-                    real_row("other", Duration::hours(-1), Duration::days(3)),
-                ],
+                accounts: vec![identify(no_access_row("linked")), no_access_row("other")],
                 ..AccountStore::default()
             }
             .save(&path)
@@ -933,7 +915,7 @@ mod tests {
             );
             assert_eq!(
                 report.refreshed,
-                vec![("other".to_owned(), KeepAliveReason::RefreshExpiring)]
+                vec![("other".to_owned(), KeepAliveReason::NoAccessToken)]
             );
             assert_eq!(
                 *seen.lock().unwrap(),

@@ -186,8 +186,6 @@ export interface RecordQuotaHeadersOptions {
 }
 
 export interface KeepAliveOnceOptions {
-  /** Refresh when the refresh token expires within this many days (default 7). */
-  thresholdDays?: number | null
   /** Pause between refreshes in ms (default 2000, jittered). */
   spacingMs?: number | null
 }
@@ -195,7 +193,7 @@ export interface KeepAliveOnceOptions {
 export interface KeepAliveEntry {
   accountId: string
   /**
-   * refreshed: `no_access_token` | `refresh_expiring` | `stale`;
+   * refreshed: `no_access_token`;
    * failed: `invalid_grant` | `transient`;
    * skipped: `disabled` | `not_oauth` | `no_refresh_token` | `dead_token` |
    * `refresh_expired` | `in_use` | `session_live` | `recently_refreshed` |

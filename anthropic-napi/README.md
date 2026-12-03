@@ -63,8 +63,9 @@ because Bun's `process.env` writes do not reach the native `getenv`.
 |---|---|
 | `listAccounts()` | every row, non-secret fields (adopts configured legacy stores first) |
 | `getAccessToken({account, allowlist, reservePct})` | a live bearer; refresh/adoption/rotation in Rust |
+| `refreshAccount(account)` | refresh the named login now, even in a rate-limit cooldown |
 | `handleUnauthorized({accessToken})` | one claimed refresh after an upstream 401 |
-| `keepAliveOnce({thresholdDays, spacingMs})` | one machine-wide keep-alive pass |
+| `keepAliveOnce({spacingMs})` | one machine-wide keep-alive pass: refreshes idle rows that have no access token |
 | `markRateLimited`, `recordQuota`, `recordQuotaHeaders`, `markUsed` | routing bookkeeping |
 | `setAccountEnabled`, `removeAccount`, `reorderAccounts`, `setCurrent` | row management |
 | `startLogin({mode, loginHint, redirectUri, state})` | PKCE login; the verifier stays in Rust. `redirectUri`/`state` bind one login to a loopback listener |

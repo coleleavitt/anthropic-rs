@@ -337,9 +337,6 @@ pub struct RecordQuotaHeadersOptions {
 #[napi(object)]
 #[derive(Default)]
 pub struct KeepAliveOnceOptions {
-    /// Refresh when the refresh token expires within this many days
-    /// (default 7).
-    pub threshold_days: Option<f64>,
     /// Pause between refreshes in ms (default 2000, jittered).
     pub spacing_ms: Option<u32>,
 }
@@ -1113,13 +1110,6 @@ impl AnthropicAuth {
     ) -> napi::Result<KeepAliveResult> {
         let options = options.unwrap_or_default();
         let mut keepalive = KeepAliveOptions::default();
-        if let Some(days) = options.threshold_days {
-            if !(days.is_finite() && days > 0.0) {
-                return Err(config("thresholdDays must be a positive number"));
-            }
-            keepalive.refresh_expiry_threshold =
-                chrono::Duration::milliseconds((days * 86_400_000.0) as i64);
-        }
         if let Some(spacing) = options.spacing_ms {
             keepalive.spacing = std::time::Duration::from_millis(u64::from(spacing));
         }
@@ -1836,8 +1826,6 @@ fn native_error(error: &anthropic::Error) -> napi::Error {
 fn reason_code(reason: KeepAliveReason) -> &'static str {
     match reason {
         KeepAliveReason::NoAccessToken => "no_access_token",
-        KeepAliveReason::RefreshExpiring => "refresh_expiring",
-        KeepAliveReason::Stale => "stale",
     }
 }
 
