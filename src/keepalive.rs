@@ -1,22 +1,28 @@
-//! Keep idle accounts alive (doc 23 §6).
+//! Refresh idle accounts in one deliberate pass (doc 23 §6).
 //!
-//! A refresh token's own expiry rolls forward on every refresh, so an account
-//! nobody uses for about a month dies. Until now the only thing keeping idle
-//! accounts alive was an accident: a host's background loop rotating *every*
-//! account every few hours whether or not it was used, which multiplies the
-//! chances of two processes spending the same token.
+//! A refresh does not keep a login alive. The refresh token's deadline
+//! (`refresh_expires_at`) is set when the login is made, and a refresh returns
+//! a new refresh token with the same deadline: observed on the production
+//! token endpoint on 2026-11-18 and 2026-12-03, and a login refreshed 5.5
+//! hours before its deadline still died. Only a re-login moves the deadline;
+//! Claude Code also refreshes only on demand and asks for `/login` when the
+//! deadline is near. A keep-alive refresh renews an idle account's access
+//! token and nothing more.
 //!
-//! This replaces that with one deliberate pass:
+//! The pass replaces a host's background loop that rotated *every* account
+//! every few hours whether or not it was used, which multiplied the chances
+//! of two processes spending the same token:
 //!
 //! - **One owner per machine.** A pass runs only while it holds the store's
 //!   top-level keep-alive lease ([`KeepAliveLease`], written under the store
 //!   lock, with a TTL so a crashed owner does not wedge it). A second caller
 //!   that finds the lease held does nothing. A pass that finds no account
 //!   due (read without the store lock) takes neither the lease nor the lock.
-//! - **Only accounts that need it.** An account is refreshed when it has no
-//!   access token, or its refresh token expires within a threshold (default
+//! - **Only accounts due.** An account is refreshed when it has no access
+//!   token, or its refresh token's deadline is within a threshold (default
 //!   7 days), or (when known) its last successful refresh is older than a
-//!   maximum age (default 14 days). It is never touched while it is in use:
+//!   maximum age (default 14 days); neither of the last two moves the
+//!   deadline. It is never touched while it is in use:
 //!   a live access token, a refresh claim in flight, a recent request, or a
 //!   recent refresh all skip it.
 //! - **One spend per account per pass**, through the ordinary claimed
@@ -25,7 +31,7 @@
 //!
 //! - **Never a login Claude Code is using.** A row linked to Claude Code's
 //!   login (same account and organization) is skipped while Claude Code's
-//!   access token is live: Claude Code keeps that chain alive itself.
+//!   access token is live: Claude Code refreshes that login itself.
 //!
 //! Nothing else in this crate rotates an idle account.
 
@@ -151,7 +157,9 @@ impl Default for KeepAliveOptions {
 pub enum KeepAliveReason {
     /// The row has no access token at all.
     NoAccessToken,
-    /// The refresh token expires within the threshold.
+    /// The refresh token's deadline is within the threshold. The refresh
+    /// renews the access token only: the deadline stays, and the login needs
+    /// a re-login before it.
     RefreshExpiring,
     /// The last successful refresh is older than the maximum age.
     Stale,
