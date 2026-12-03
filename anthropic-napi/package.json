@@ -18,6 +18,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:debug": "node scripts/build.mjs --debug",
+    "prepack": "node scripts/build.mjs --copy",
+    "postpack": "node scripts/build.mjs",
     "test": "bun test test/"
   },
   "engines": {

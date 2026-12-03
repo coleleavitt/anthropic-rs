@@ -11,6 +11,9 @@ repository = "https://github.com/coleleavitt/anthropic-rs"
 
 [workspace]
 members = ["anthropic-napi"]
+# A root `cargo build --release` also builds the Node addon, whose
+# `anthropic-napi/*.node` links to target/release (scripts/build.mjs).
+default-members = [".", "anthropic-napi"]
 
 [features]
 # Auth domain types + PKCE + endpoints only. No I/O, no network, no filesystem.

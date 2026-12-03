@@ -20,17 +20,27 @@ bun test test/                  # smoke + gap suites (mock servers, temp dirs)
 ```
 
 `scripts/build.mjs` runs plain `cargo build -p anthropic-napi` with whatever
-toolchain `cargo` resolves (this repo pins `rustc-master`; never `+stable`),
-honours `CARGO_TARGET_DIR`, and copies the library next to `index.js` as
-`anthropic-napi.<platform>-<arch>.node`, the name the loader looks for.
-`ANTHROPIC_NAPI_PATH` overrides the addon path.
+toolchain `cargo` resolves, honours `CARGO_TARGET_DIR`, and links
+`anthropic-napi.<platform>-<arch>.node` (the name the loader looks for) to the
+cargo output, `target/release/libanthropic_napi.so`. The crate is a default
+workspace member, so after that first run a plain `cargo build --release` at
+the workspace root rebuilds the addon every consumer loads; a running process
+keeps the one it loaded until it restarts. `cargo clean` leaves the link
+dangling until the next release build. `ANTHROPIC_NAPI_PATH` overrides the
+addon path.
 
-### Consumers: `bun install --force` after every rebuild
+`npm pack` skips symlinks, so `prepack` replaces the link with a copy of a
+fresh release build and `postpack` restores the link.
 
-A consumer that depends on the package through a `file:` path (the TypeScript
-plugin does) gets a **copy** of the directory from Bun. After rebuilding the
-addon, run `bun install --force` in the consumer (or delete its
-`node_modules/@coleleavitt`) or it keeps loading the old `.node`.
+### Consumers
+
+A consumer that depends on the package through a `file:` path (theseus does)
+gets per-file symlinks into this directory from Bun 1.4. `index.js` resolves to
+this directory, so the consumer loads this directory's link and follows every
+release build with no reinstall. Bun leaves the symlinked `.node` itself out of
+the consumer's copy; that is expected. A consumer installed from a release
+tarball (the anthropic-auth plugin) holds a copied `.node` and stays on that
+release's build.
 
 ## API
 

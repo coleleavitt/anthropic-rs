@@ -43,7 +43,12 @@ function loadNative() {
     join(__dirname, 'anthropic-napi.node'),
   ].filter(Boolean)
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return require(candidate)
+    if (!existsSync(candidate)) continue
+    // dlopen, not require: the .node links to cargo's `libanthropic_napi.so`,
+    // and require picks a loader by the resolved file's extension.
+    const addon = { exports: {} }
+    process.dlopen(addon, candidate)
+    return addon.exports
   }
   throw new Error(
     `anthropic-napi: no native binary for ${process.platform}-${process.arch}; ` +
