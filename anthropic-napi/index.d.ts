@@ -398,6 +398,13 @@ export declare class AnthropicAuth {
    * happen in Rust.
    */
   getAccessToken(options?: GetAccessTokenOptions | null): Promise<AccessToken>
+  /**
+   * Refresh the named login (id, email or label) now, whatever its rate-limit
+   * cooldown or quota reading; `getAccessToken` never picks a login that
+   * cannot serve. A disabled login, or one whose refresh token is dead or
+   * past its deadline, is refused.
+   */
+  refreshAccount(account: string): Promise<AccessToken>
   /** 429 cooldown (also unpins the account). Resolves `false` for an unknown id. */
   markRateLimited(options: MarkRateLimitedOptions): Promise<boolean>
   /** Resolves the account id the reading landed on, or `null`. */
@@ -440,6 +447,7 @@ export declare class AnthropicAuth {
 // shared store, production endpoints).
 export declare function listAccounts(): Promise<AccountInfo[]>
 export declare function getAccessToken(options?: GetAccessTokenOptions | null): Promise<AccessToken>
+export declare function refreshAccount(account: string): Promise<AccessToken>
 export declare function markRateLimited(options: MarkRateLimitedOptions): Promise<boolean>
 export declare function recordQuota(options: RecordQuotaOptions): Promise<string | null>
 export declare function recordQuotaHeaders(options: RecordQuotaHeadersOptions): Promise<string | null>

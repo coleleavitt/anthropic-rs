@@ -649,6 +649,36 @@ describe('login: per-login redirect/state, non-persisting exchange, identity', (
   })
 })
 
+// ---- explicit refresh, null option fields ----------------------------------
+describe('refreshAccount and null option fields', () => {
+  test('a login in a cooldown is refreshed on request; getAccessToken still skips it', async () => {
+    const until = Date.now() + 30 * HOUR
+    seed([{ ...oauthRow('cooling'), rate_limited_until: new Date(until).toISOString() }])
+    const a = new AnthropicAuth({ storePath, tokenUrl })
+    await expectCode(a.getAccessToken({ account: 'cooling' }), 'transient')
+    expect(presented).toEqual([])
+    const token = await a.refreshAccount('cooling')
+    expect(token).toMatchObject({ accountId: 'cooling', source: 'refreshed' })
+    expect(presented).toEqual([SHARED_REFRESH])
+    const row = readStore().accounts[0]
+    expect(row.credential.refresh).toMatch(/^sk-ant-ort01-rotated\d+rotated/)
+    expect(Date.parse(row.rate_limited_until)).toBe(until)
+    await expectCode(a.refreshAccount('ghost'), 'auth_required')
+    expect(presented.length).toBe(1)
+  })
+
+  test('null option fields read as unset', async () => {
+    seed([oauthRow('a', { expiresIn: HOUR })])
+    const a = new AnthropicAuth({ storePath, tokenUrl, legacyPaths: null })
+    expect(
+      await a.recordQuota({ accountId: 'a', sevenDayPercent: 42, fiveHourPercent: null, checkedAt: null }),
+    ).toBe('a')
+    expect(readStore().accounts[0].quota.seven_day_percent).toBe(42)
+    const token = await a.getAccessToken({ account: null, allowlist: null, reservePct: null })
+    expect(token.accountId).toBe('a')
+  })
+})
+
 // ---- error codes -----------------------------------------------------------
 describe('error codes', () => {
   test('config is split: invalid_token for bad input, store_corrupt for a bad store', async () => {

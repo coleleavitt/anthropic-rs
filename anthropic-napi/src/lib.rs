@@ -920,6 +920,24 @@ impl AnthropicAuth {
         .map_err(|e| fail(e.kind, e.message))
     }
 
+    /// Refresh the named OAuth login (id, email or label) now, whatever its
+    /// rate-limit cooldown or quota reading: `getAccessToken` never picks a
+    /// login that cannot serve, even a named one. A disabled login, or one
+    /// whose refresh token is dead or past its deadline, is refused.
+    #[napi]
+    pub async fn refresh_account(&self, account: String) -> napi::Result<AccessToken> {
+        self.adopt_legacy().await?;
+        anthropic::access::refresh_account(
+            &self.client(),
+            &self.path,
+            &account,
+            &SharedRefreshOptions::default(),
+        )
+        .await
+        .map(access_token_of)
+        .map_err(|e| fail(e.kind, e.message))
+    }
+
     /// Put an account into a rate-limit cooldown (and unpin it). Returns
     /// whether the account exists.
     #[napi]

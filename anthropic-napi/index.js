@@ -94,10 +94,18 @@ function envSnapshot() {
   return out
 }
 
+// The addon reads a missing option field as "not set" but rejects an explicit
+// null, which index.d.ts allows (`fiveHourPercent?: number | null`). Every
+// option object is flat, so dropping its null fields is enough.
+function dropNulls(arg) {
+  if (arg === null || typeof arg !== 'object' || Array.isArray(arg)) return arg
+  return Object.fromEntries(Object.entries(arg).filter(([, value]) => value !== null))
+}
+
 class AnthropicAuth {
   constructor(config) {
     try {
-      inner.set(this, new native.AnthropicAuth(config, envSnapshot()))
+      inner.set(this, new native.AnthropicAuth(dropNulls(config), envSnapshot()))
     } catch (error) {
       throw translate(error)
     }
@@ -122,7 +130,7 @@ for (const name of Object.getOwnPropertyNames(native.AnthropicAuth.prototype)) {
   AnthropicAuth.prototype[name] = function (...args) {
     let result
     try {
-      result = inner.get(this)[name](...args)
+      result = inner.get(this)[name](...args.map(dropNulls))
     } catch (error) {
       throw translate(error)
     }
@@ -147,6 +155,7 @@ module.exports = {
   ERROR_CODES: [...CODES],
   listAccounts: (...args) => defaultAuth().listAccounts(...args),
   getAccessToken: (...args) => defaultAuth().getAccessToken(...args),
+  refreshAccount: (...args) => defaultAuth().refreshAccount(...args),
   markRateLimited: (...args) => defaultAuth().markRateLimited(...args),
   recordQuota: (...args) => defaultAuth().recordQuota(...args),
   recordQuotaHeaders: (...args) => defaultAuth().recordQuotaHeaders(...args),

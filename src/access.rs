@@ -27,9 +27,10 @@ use crate::refresh::{
     RefreshFailure,
     RefreshSource,
     SharedRefreshOptions,
+    SharedRefreshOutcome,
     classify_refresh_failure,
 };
-use crate::routing::refresh_exclusion;
+use crate::routing::{ExclusionReason, refresh_exclusion};
 use crate::store::AccountStore;
 
 /// What the caller wants.
@@ -359,6 +360,28 @@ fn grant(account: &Account, tokens: &crate::OAuthTokens, source: AccessSource) -
     }
 }
 
+/// The grant for a successful [`OAuthClient::refresh_shared`] of `account`,
+/// attributed to the row the outcome landed on.
+fn refreshed_grant(path: &Path, account: &Account, outcome: SharedRefreshOutcome) -> AccessGrant {
+    let source = match outcome.source {
+        RefreshSource::Refreshed => AccessSource::Refreshed,
+        RefreshSource::ClaudeCode => AccessSource::ClaudeCode,
+        _ => AccessSource::Adopted,
+    };
+    let id = outcome
+        .account_id
+        .clone()
+        .unwrap_or_else(|| account.id.clone());
+    let row = AccountStore::load_or_migrate_from(path, &[])
+        .ok()
+        .and_then(|l| l.store.get(&id).cloned())
+        .unwrap_or_else(|| account.clone());
+    AccessGrant {
+        account_id: id,
+        ..grant(&row, &outcome.tokens, source)
+    }
+}
+
 /// Resolve a usable access token from the store at `path`: the first
 /// candidate with a live access token, else the first candidate that
 /// refreshes (claimed, through the store), else a still-unexpired token that
@@ -443,25 +466,7 @@ pub async fn get_access_token(
         }
         refreshable += 1;
         match client.refresh_shared(path, tokens, options).await {
-            Ok(outcome) => {
-                let source = match outcome.source {
-                    RefreshSource::Refreshed => AccessSource::Refreshed,
-                    RefreshSource::ClaudeCode => AccessSource::ClaudeCode,
-                    _ => AccessSource::Adopted,
-                };
-                let id = outcome
-                    .account_id
-                    .clone()
-                    .unwrap_or_else(|| account.id.clone());
-                let row = AccountStore::load_or_migrate_from(path, &[])
-                    .ok()
-                    .and_then(|l| l.store.get(&id).cloned())
-                    .unwrap_or_else(|| (*account).clone());
-                return Ok(AccessGrant {
-                    account_id: id,
-                    ..grant(&row, &outcome.tokens, source)
-                });
-            }
+            Ok(outcome) => return Ok(refreshed_grant(path, account, outcome)),
             Err(error) => errors.push(error),
         }
     }
@@ -520,6 +525,74 @@ pub async fn get_access_token(
     Err(transient.unwrap_or_else(|| {
         AccessError::new(AccessErrorKind::Transient, "no account could be refreshed")
     }))
+}
+
+/// Refresh the one OAuth login `selector` names (id, email or label) now.
+///
+/// [`get_access_token`] never picks a login that cannot serve, even a named
+/// one: a rate-limit cooldown, a spent plan window or the quota reserve all
+/// refuse it. This call skips those checks, so a login in a cooldown can be
+/// renewed on request. A disabled login, or one whose refresh token is dead or
+/// past its deadline, is still refused: only a re-login helps those. The
+/// refresh is claimed and committed through the store
+/// ([`OAuthClient::refresh_shared`]), so a peer's newer rotation is adopted
+/// instead of a second token being spent.
+pub async fn refresh_account(
+    client: &OAuthClient,
+    path: &Path,
+    selector: &str,
+    options: &SharedRefreshOptions,
+) -> Result<AccessGrant, AccessError> {
+    let store = AccountStore::load_or_migrate_from(path, &[])
+        .map_err(|e| AccessError::from_error(&e))?
+        .store;
+    let matching: Vec<(&Account, &crate::OAuthTokens)> = store
+        .accounts
+        .iter()
+        .filter(|a| account_matches(a, selector))
+        .filter_map(|a| Some((a, a.oauth()?)))
+        .collect();
+    let (account, tokens) = match matching.as_slice() {
+        [one] => *one,
+        [] => {
+            return Err(AccessError::new(
+                AccessErrorKind::AuthRequired,
+                format!("no OAuth account matches {selector:?}"),
+            ));
+        }
+        many => {
+            return Err(AccessError::new(
+                AccessErrorKind::Config,
+                format!(
+                    "{selector:?} matches {} OAuth accounts; name one by id",
+                    many.len()
+                ),
+            ));
+        }
+    };
+    match refresh_exclusion(account, Utc::now()) {
+        None => {}
+        Some(ExclusionReason::Disabled) => {
+            return Err(AccessError::new(
+                AccessErrorKind::AuthRequired,
+                format!("{} is disabled", account.id),
+            ));
+        }
+        Some(_) => {
+            return Err(AccessError::new(
+                AccessErrorKind::InvalidGrant,
+                format!(
+                    "{}'s refresh token is dead or past its deadline; re-login is required",
+                    account.id
+                ),
+            ));
+        }
+    }
+    client
+        .refresh_shared(path, tokens, options)
+        .await
+        .map(|outcome| refreshed_grant(path, account, outcome))
+        .map_err(|error| AccessError::from_error(&error))
 }
 
 /// A static API key from an `api_key` store row. `Debug` never shows the key.
@@ -845,6 +918,75 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(again.kind, AccessErrorKind::InvalidGrant);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn a_login_in_a_cooldown_refreshes_on_request_but_is_never_picked() {
+        let (url, hits) = token_server(200, ROTATED).await;
+        let mut cooling = row("cooling", Duration::hours(-1));
+        let until = Utc::now() + Duration::hours(30);
+        cooling.mark_rate_limited(until);
+        let mut off = row("off", Duration::hours(-1));
+        off.enabled = false;
+        let path = store_at("refresh-account", vec![cooling, off]);
+        let named = AccessRequest {
+            account: Some("cooling".into()),
+            ..AccessRequest::default()
+        };
+        let refused = get_access_token(
+            &client(&url),
+            &path,
+            &named,
+            &SharedRefreshOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.kind, AccessErrorKind::Transient, "{refused}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let grant = refresh_account(
+            &client(&url),
+            &path,
+            "COOLING@example.com",
+            &SharedRefreshOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(grant.source, AccessSource::Refreshed);
+        assert_eq!(grant.account_id, "cooling");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let stored = AccountStore::load(&path).unwrap();
+        let row = stored.get("cooling").unwrap();
+        assert_eq!(
+            row.oauth().unwrap().refresh.expose(),
+            "sk-ant-ort01-rotatedrotatedrotated00"
+        );
+        assert_eq!(
+            row.rate_limited_until,
+            Some(until),
+            "the cooldown is the quota's, not the token's"
+        );
+
+        let disabled = refresh_account(
+            &client(&url),
+            &path,
+            "off",
+            &SharedRefreshOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(disabled.kind, AccessErrorKind::AuthRequired, "{disabled}");
+        let unknown = refresh_account(
+            &client(&url),
+            &path,
+            "ghost",
+            &SharedRefreshOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unknown.kind, AccessErrorKind::AuthRequired, "{unknown}");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
